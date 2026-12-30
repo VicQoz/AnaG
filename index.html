@@ -574,7 +574,12 @@
 
         // --- Funciones de Utilidad ---
 
-        function getCanonicalKey(word) { return word.split('').sort().join(''); }
+        // Letras permitidas (en mayúscula): A-Z, Ñ y vocales con tilde/diéresis, además de Ç
+        const LETRAS = 'A-ZÑÁÀÂÄÉÈÊËÍÌÎÏÓÒÔÖÚÙÛÜÇ';
+        // Á -> A, Ü -> U, Ç -> C. La Ñ se conserva como letra propia
+        function quitarTildes(s) { return s.replace(/[ÁÀÂÄÉÈÊËÍÌÎÏÓÒÔÖÚÙÛÜÇ]/g, c => c.normalize('NFD')[0]); }
+
+        function getCanonicalKey(word) { return quitarTildes(word).split('').sort().join(''); }
 
         function handleFileSelect(event) {
             const file = event.target.files[0];
@@ -602,8 +607,8 @@
             let totalWords = 0;
 
             words.forEach(word => {
-                const trimmedWord = word.trim().toUpperCase();
-                if (trimmedWord.length > 1 && /^[A-Z]+$/.test(trimmedWord)) {
+                const trimmedWord = word.trim().normalize('NFC').toUpperCase();
+                if (trimmedWord.length > 1 && new RegExp(`^[${LETRAS}]+$`).test(trimmedWord)) {
                     const key = getCanonicalKey(trimmedWord);
                     if (!dictionary.has(key)) dictionary.set(key, new Set());
                     dictionary.get(key).add(trimmedWord);
@@ -626,7 +631,7 @@
 
         function findAnagrams() {
             if (dictionary.size === 0 || findButton.disabled) return;
-            const inputLetters = lettersInput.value.toUpperCase().replace(/[^A-Z]/g, '');
+            const inputLetters = quitarTildes(lettersInput.value.normalize('NFC').toUpperCase().replace(new RegExp(`[^${LETRAS}]`, 'g'), ''));
             if (!inputLetters.length) {
                 lengthSelectorDiv.innerHTML = '';
                 anagramsGrid.innerHTML = '<p class="empty-state">Introduce las letras para empezar a buscar.</p>';
@@ -681,7 +686,7 @@
             document.querySelectorAll('.length-option').forEach(opt => {
                 opt.classList.toggle('active', parseInt(opt.dataset.length, 10) === length);
             });
-            const anagrams = Array.from(allValidAnagrams.get(length)).sort();
+            const anagrams = Array.from(allValidAnagrams.get(length)).sort((a, b) => a.localeCompare(b, 'es'));
             const minCellWidth = Math.max(100, length * 15 + 10);
             anagramsGrid.style.gridTemplateColumns = `repeat(auto-fill, minmax(${minCellWidth}px, 1fr))`;
             anagrams.forEach(word => {
@@ -767,6 +772,19 @@
         fileInput.addEventListener('change', handleFileSelect);
         dictLangSelect.addEventListener('change', e => loadDictionaryFromTmpOrRemote(e.target.value, false));
         refreshDictBtn.addEventListener('click', () => loadDictionaryFromTmpOrRemote(dictLangSelect.value, true));
+        // Impide escribir o pegar números, espacios y símbolos
+        function limpiarEntrada(e) {
+            if (e.isComposing) return; // espera a que termine la tecla de tilde
+            const value = lettersInput.value.normalize('NFC');
+            const noValido = new RegExp(`[^${LETRAS}]`, 'gi');
+            const limpio = value.replace(noValido, '');
+            if (limpio === lettersInput.value) return;
+            const pos = value.slice(0, lettersInput.selectionStart).replace(noValido, '').length;
+            lettersInput.value = limpio;
+            lettersInput.setSelectionRange(pos, pos);
+        }
+        lettersInput.addEventListener('input', limpiarEntrada);
+        lettersInput.addEventListener('compositionend', limpiarEntrada);
         lettersInput.addEventListener('keypress', e => { if (e.key === 'Enter') findAnagrams(); });
         toastCloseBtn.addEventListener('click', closeWordToastModal);
         wordToastBackdrop.addEventListener('click', closeWordToastModal);
