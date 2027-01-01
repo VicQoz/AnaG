@@ -180,6 +180,32 @@
 		.toast-link.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 		@media (max-width: 720px) { .top-controls-row { grid-template-columns: 1fr; } .search-row { flex-direction: column; } #findButton, .board-btn { width: 100%; } .length-selector { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; } .toast-links { grid-template-columns: 1fr; } }
 		.hico { height: 1.15em; width: 1.15em; border-radius: .22em; vertical-align: -.24em; margin-right: .3em; pointer-events: none; }
+        .board-cell[data-h] { position: relative; }
+        .board-cell[data-h]::after { content: attr(data-h); position: absolute; top: 0; right: 1px; font-size: 8px; line-height: 1; opacity: 0.8; }
+
+        /* Distribución simétrica con tablero: barra de acciones y dos columnas iguales */
+        .boards-toolbar.visible { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .boards-toolbar .board-btn { width: 100%; }
+        .workspace-split.board-on { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto auto; column-gap: 16px; row-gap: 10px; }
+        .workspace-split.board-on .board-preview-section.visible { display: contents; }
+        .workspace-split.board-on .board-preview-header { grid-column: 1 / -1; grid-row: 1; flex-direction: column; align-items: stretch; margin: 0 !important; padding-top: 14px; border-top: 1px solid var(--border); }
+        .workspace-split.board-on .board-preview-header > div:first-child { justify-content: center; }
+        .workspace-split.board-on .board-actions-strip { flex-wrap: nowrap; }
+        .workspace-split.board-on .board-actions-strip .icon-btn { flex: 1; width: auto; min-width: 0; }
+        .workspace-split.board-on #exportBoardBtn, .workspace-split.board-on #resetOcrBoardBtn, .workspace-split.board-on #clearBoardBtn { margin-left: 10px; }
+        .workspace-split.board-on .board-compare-layout { grid-column: 1; grid-row: 2; width: 100%; margin: 0; align-self: start; }
+        .workspace-split.board-on .board-grid-wrap, .workspace-split.board-on .compare-toggle-btn, .workspace-split.board-on .board-orig-panel { width: 100%; max-width: none; }
+        .workspace-split.board-on .board-hint { grid-column: 1; grid-row: 3; margin: 0; text-align: center; }
+        .workspace-split.board-on .workspace-side-panel { grid-column: 2; grid-row: 2 / span 2; padding-top: 0; contain: size; align-self: stretch; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+        .workspace-split.board-on .cell-alts-bar { flex: none; max-height: 40%; }
+        .workspace-split.board-on .results-section { flex: 1; min-height: 0; max-height: none; }
+        @media (max-width: 780px) {
+            .workspace-split.board-on { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+            .workspace-split.board-on .board-preview-header, .workspace-split.board-on .board-compare-layout, .workspace-split.board-on .board-hint, .workspace-split.board-on .workspace-side-panel { grid-column: 1; grid-row: auto; width: 100%; max-width: 490px; justify-self: center; }
+            .workspace-split.board-on .workspace-side-panel { contain: none; }
+            .workspace-split.board-on .results-section { flex: none; max-height: 540px; }
+            .workspace-split.board-on #exportBoardBtn, .workspace-split.board-on #resetOcrBoardBtn, .workspace-split.board-on #clearBoardBtn { margin-left: 4px; }
+        }
 	</style>
 </head>
 <body>
@@ -220,7 +246,7 @@
                     <button type="button" id="findButton" onclick="findAnagrams()" disabled>Buscar</button>
                 </div>
                 <label class="show-boards-toggle">
-                    <input type="checkbox" id="showBoardsCheck">
+                    <input type="checkbox" id="showBoardsCheck" autocomplete="off">
                     <span>Mostrar Tableros</span>
                 </label>
                 <div id="boardsToolbar" class="boards-toolbar">
@@ -294,7 +320,7 @@
             </div>
         </div>
 
-        <span class="app-footer-version">by DXM v0.0.13</span>
+        <span class="app-footer-version">by DXM v0.0.18</span>
     </div>
 
     <!-- Modal Cargar Tablero -->
@@ -645,8 +671,12 @@
             const empty = board.every(x => !x);
             if (empty) {
                 if (!pend[origin]) return { err: 'Debe cubrir el centro' };
-            } else if (!cells.some(i => near(i))) {
+            } else if (!cells.some(i => board[i] || near(i))) {
                 return { err: 'No conecta' };
+            }
+            if (boardMode === STACK_MODE) {
+                const stackErr = stackRuleError(pend, n, board);
+                if (stackErr) return { err: stackErr };
             }
             const words = [], seen = new Set();
             const scan = (i, d) => {
@@ -670,7 +700,148 @@
             return { words, used: cells.length };
         }
 
+        // --- Apilado Formapalabras 3D y comodín "?" ---
+
+        const STACK_MODE = '11-fp3d';
+        let trieRoot = null, trieSource = null;
+        let stackCacheKey = '', stackCachePlays = [];
+
+        function getWordTrie() {
+            if (trieSource === flatWordSet) return trieRoot;
+            trieRoot = Object.create(null);
+            for (const w of flatWordSet) {
+                if (w.length > 12) continue;
+                let node = trieRoot;
+                for (const ch of w) node = node[ch] || (node[ch] = Object.create(null));
+                node.$ = true;
+            }
+            trieSource = flatWordSet;
+            return trieRoot;
+        }
+
+        // Reglas de apilado (mismas de analyze() en LexiMix)
+        function stackRuleError(pend, n, board) {
+            const history = board.stacks || {};
+            for (const key of Object.keys(pend)) {
+                const old = board[key];
+                if (old && (quitarTildes(old) === pend[key] || (history[key] || '').includes(pend[key]))) {
+                    return 'No puedes repetir una letra de esa pila';
+                }
+            }
+            for (const d of [1, n]) {
+                const join = (a, b) => b >= 0 && b < n * n && (d === n || (a / n | 0) === (b / n | 0)) && board[b];
+                for (let i = 0; i < n * n; i++) {
+                    if (!board[i] || join(i, i - d)) continue;
+                    const cells = [i];
+                    while (join(cells[cells.length - 1], cells[cells.length - 1] + d)) cells.push(cells[cells.length - 1] + d);
+                    if (cells.length > 1 && cells.every(k => pend[k])) return 'Debe quedar al menos una letra de la palabra original';
+                }
+            }
+            return '';
+        }
+
+        function findStackPlays(inputLetters) {
+            const n = boardSize;
+            const cacheKey = [boardMode, n, inputLetters, flatWordSet.size, currentDictLang,
+                boardState.join(','), JSON.stringify(boardState.stacks || {})].join('|');
+            if (cacheKey === stackCacheKey) return stackCachePlays;
+
+            const stackable = boardMode === STACK_MODE;
+            const history = boardState.stacks || {};
+            const maxLen = Math.min(12, n);
+            const origin = n * n >> 1;
+            const empty = boardState.every(x => !x);
+            const have = {};
+            for (const ch of inputLetters) have[ch] = (have[ch] || 0) + 1;
+            let wild = have['?'] || 0;
+            delete have['?'];
+
+            const found = new Map();
+            const pend = {};
+            const wildAt = new Set();
+            const t0 = Date.now();
+            const maxMs = 10000;
+
+            const inLine = (a, b, d) => b >= 0 && b < n * n && (d === n || (a / n | 0) === (b / n | 0));
+            const nextTo = i => [i - n, i + n, i % n ? i - 1 : -1, i % n < n - 1 ? i + 1 : -1]
+                .some(x => x >= 0 && x < n * n && boardState[x]);
+
+            function crossOk(i, ch, d) {
+                const p = d === 1 ? n : 1;
+                let word = ch;
+                for (let a = i, b = i - p; inLine(a, b, p) && boardState[b]; a = b, b -= p) word = quitarTildes(boardState[b]) + word;
+                for (let a = i, b = i + p; inLine(a, b, p) && boardState[b]; a = b, b += p) word += quitarTildes(boardState[b]);
+                return word.length === 1 || flatWordSet.has(word);
+            }
+
+            function record(start, d, word, used) {
+                const a = analyzeBoardMove(pend, n, boardState);
+                if (a.err || !a.words.every(x => flatWordSet.has(quitarTildes(x.w)))) return;
+                const r = start / n | 0;
+                const c = start % n;
+                const dir = d === 1 ? 'H' : 'V';
+                const key = `${word}|${dir}|${r}|${c}`;
+                const wilds = wildAt.size;
+                const prev = found.get(key);
+                if (prev && prev.wilds <= wilds) return;
+                const placements = [];
+                for (let j = 0; j < word.length; j++) {
+                    const idx = start + j * d;
+                    placements.push({ idx, ch: word[j], isNew: !!pend[idx] });
+                }
+                const wildText = wilds ? ' · ?=' + Array.from(wildAt, i => pend[i]).join(',') : '';
+                found.set(key, { word, meta: `${dir} · F${r + 1}C${c + 1}${wildText}`, dir, r, c, placements, len: word.length, wilds, used });
+            }
+
+            function walk(start, d, i, node, word, used, touch) {
+                if (Date.now() - t0 > maxMs) return;
+
+                const step = (ch, nextUsed, nextTouch) => {
+                    const child = node[ch];
+                    const w = word + ch;
+                    const next = i + d;
+                    const more = inLine(i, next, d);
+                    if (child.$ && w.length > 1 && nextUsed && nextTouch && !(more && boardState[next])) record(start, d, w, nextUsed);
+                    if (more && w.length < maxLen) walk(start, d, next, child, w, nextUsed, nextTouch);
+                };
+
+                const old = boardState[i] ? quitarTildes(boardState[i]) : '';
+                // 1) Aprovechar la letra que ya está en la casilla
+                if (old && node[old]) step(old, used, true);
+                if (old && !stackable) return;
+
+                // 2) Colocar una ficha (vacía o encima de otra)
+                const touches = touch || (empty ? i === origin : Boolean(old) || nextTo(i));
+                for (const ch in node) {
+                    if (ch === '$' || ch === old) continue;
+                    if (old && (history[i] || '').includes(ch)) continue;
+                    const fromHand = have[ch] > 0;
+                    if (!fromHand && !wild) continue;
+                    if (!crossOk(i, ch, d)) continue;
+                    if (fromHand) have[ch]--; else { wild--; wildAt.add(i); }
+                    pend[i] = ch;
+                    step(ch, used + 1, touches);
+                    delete pend[i];
+                    if (fromHand) have[ch]++; else { wild++; wildAt.delete(i); }
+                }
+            }
+
+            const root = getWordTrie();
+            for (const d of [1, n]) {
+                for (let s = 0; s < n * n; s++) {
+                    if (inLine(s, s - d, d) && boardState[s - d]) continue;
+                    walk(s, d, s, root, '', 0, false);
+                }
+            }
+
+            const plays = Array.from(found.values()).sort((a, b) => a.wilds - b.wilds || b.used - a.used);
+            stackCacheKey = cacheKey;
+            stackCachePlays = plays;
+            return plays;
+        }
+
         function findBoardPlays(inputLetters) {
+            return findStackPlays(inputLetters);
             const n = boardSize;
             const have = {};
             for (const ch of inputLetters) have[ch] = (have[ch] || 0) + 1;
@@ -753,6 +924,11 @@
 
         function findRecursiveCellPlays(idx, inputLetters) {
             if (!flatWordSet.size || !boardState.length || idx < 0 || idx >= boardSize * boardSize) return [];
+            {
+                return findStackPlays(inputLetters)
+                    .filter(p => p.placements.some(pl => pl.idx === idx))
+                    .sort((a, b) => a.len - b.len || a.word.localeCompare(b.word, 'es'));
+            }
             const n = boardSize;
             const r0 = idx / n | 0;
             const c0 = idx % n;
@@ -861,7 +1037,7 @@
 
         function findAnagrams() {
             if (dictionary.size === 0 || findButton.disabled) return;
-            const inputLetters = quitarTildes(lettersInput.value.normalize('NFC').toUpperCase().replace(new RegExp(`[^${LETRAS}]`, 'g'), ''));
+            const inputLetters = quitarTildes(lettersInput.value.normalize('NFC').toUpperCase().replace(new RegExp(`[^${LETRAS}?]`, 'g'), ''));
             if (!inputLetters.length) {
                 lengthSelectorDiv.innerHTML = '';
                 anagramsGrid.innerHTML = '<p class="empty-state">Introduce las letras para empezar a buscar.</p>';
@@ -892,8 +1068,10 @@
                 dictionary.forEach((words, key) => {
                     let isSubset = true;
                     const tempCounts = { ...inputCounts };
+                    let wildLeft = inputCounts['?'] || 0;
                     for (const char of key) {
                         if (tempCounts[char] && tempCounts[char] > 0) tempCounts[char]--;
+                        else if (wildLeft > 0) wildLeft--;
                         else { isSubset = false; break; }
                     }
                     if (isSubset) {
@@ -945,7 +1123,7 @@
             const previewSet = new Map();
             if (previewPlay && Array.isArray(previewPlay.placements)) {
                 previewPlay.placements.forEach(pl => {
-                    if (!boardState[pl.idx]) previewSet.set(pl.idx, pl.ch);
+                    if (pl.isNew && boardState[pl.idx] !== pl.ch) previewSet.set(pl.idx, pl.ch);
                 });
             }
             boardGridDisplay.querySelectorAll('.board-cell').forEach(cell => {
@@ -956,7 +1134,7 @@
                     cell.textContent = previewSet.get(idx);
                 } else if (ghostMap.has(idx)) {
                     cell.classList.add('ghost-tile');
-                    if (!boardState[idx]) cell.textContent = ghostMap.get(idx);
+                    cell.textContent = ghostMap.get(idx);
                 } else {
                     const origin = boardSize * boardSize >> 1;
                     cell.textContent = boardState[idx] ? boardState[idx] : (idx === origin ? '★' : '');
@@ -977,7 +1155,10 @@
             if (!target || !Array.isArray(target.placements)) return;
             pushUndoSnapshot();
             target.placements.forEach(pl => {
-                if (!boardState[pl.idx]) {
+                const old = boardState[pl.idx];
+                const stacking = boardMode === STACK_MODE && old && pl.isNew && old !== pl.ch;
+                if (!old || stacking) {
+                    if (stacking) boardState.stacks = { ...boardState.stacks, [pl.idx]: (boardState.stacks?.[pl.idx] || '') + quitarTildes(old) };
                     boardState[pl.idx] = pl.ch;
                     appliedIndices.add(pl.idx);
                 }
@@ -1079,6 +1260,7 @@
                         state: data.state.slice(0, size * size),
                         originalState: Array.isArray(data.originalState) ? data.originalState.slice(0, size * size) : data.state.slice(0, size * size),
                         applied: Array.isArray(data.applied) ? data.applied : [],
+                        stacks: { ...data.stacks },
                         updatedAt: new Date().toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })
                     };
                     list.unshift(imported);
@@ -1088,6 +1270,7 @@
                     boardMode = imported.mode;
                     boardSize = imported.size;
                     boardState = imported.state.slice();
+                    boardState.stacks = { ...data.stacks };
                     originalOcrState = imported.originalState.slice();
                     appliedIndices = new Set(imported.applied);
                     previewPlay = null;
@@ -1130,6 +1313,7 @@
                 state: boardState.slice(),
                 originalState: originalOcrState.slice(),
                 applied: Array.from(appliedIndices),
+                stacks: { ...boardState.stacks },
                 updatedAt: new Date().toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })
             };
             const idx = list.findIndex(b => b.id === payload.id);
@@ -1164,6 +1348,7 @@
                     boardSize = b.size || getBoardModeInfo(boardMode).size;
                     boardState = Array.isArray(b.state) ? b.state.slice() : Array(boardSize * boardSize).fill('');
                     originalOcrState = Array.isArray(b.originalState) ? b.originalState.slice() : boardState.slice();
+                    boardState.stacks = { ...b.stacks };
                     appliedIndices = new Set(Array.isArray(b.applied) ? b.applied : []);
                     previewPlay = null;
                     ghostMap.clear();
@@ -1201,8 +1386,16 @@
                 delBtn.addEventListener('click', ev => {
                     ev.stopPropagation();
                     const nextList = list.filter(x => x.id !== b.id);
-                    if (currentBoardId === b.id) currentBoardId = nextList[0]?.id || null;
+                    const wasCurrent = currentBoardId === b.id;
                     saveBoardsList(nextList);
+                    if (wasCurrent) resetBoardWorkspace();
+                    // Era el único tablero: se reinicia uno vacío del mismo tipo
+                    if (wasCurrent && !nextList.length) {
+                        boardState = Array(boardSize * boardSize).fill('');
+                        originalOcrState = boardState.slice();
+                        boardActive = true;
+                        renderBoardPreview();
+                    }
                 });
 
                 row.append(nameBtn, meta, editBtn, delBtn);
@@ -1240,7 +1433,7 @@
                         ch ? (isApplied ? 'applied-tile' : 'has-tile') : '',
                         isCenter ? 'center-cell' : ''
                     ].filter(Boolean).join(' ');
-                    cells.push(`<div class="${cls}" data-idx="${i}" title="F${r + 1} C${c + 1}">${ch ? esc(ch) : (isCenter ? '★' : '')}</div>`);
+                    cells.push(`<div class="${cls}" data-idx="${i}" ${boardState.stacks?.[i] ? `data-h="${boardState.stacks[i].length + 1}"` : ''} title="F${r + 1} C${c + 1}">${ch ? esc(ch) : (isCenter ? '★' : '')}</div>`);
                 }
             }
 
@@ -1258,7 +1451,7 @@
                     .filter(p => p.placements && p.placements.some(pl => pl.idx === idx))
                     .forEach(p => merged.set(`${p.word}|${p.dir}|${p.r}|${p.c}`, p));
             }
-            const inputLetters = quitarTildes(lettersInput.value.normalize('NFC').toUpperCase().replace(new RegExp(`[^${LETRAS}]`, 'g'), ''));
+            const inputLetters = quitarTildes(lettersInput.value.normalize('NFC').toUpperCase().replace(new RegExp(`[^${LETRAS}?]`, 'g'), ''));
             if (inputLetters.length) {
                 findRecursiveCellPlays(idx, inputLetters).forEach(p => {
                     const key = `${p.word}|${p.dir}|${p.r}|${p.c}`;
@@ -1351,6 +1544,7 @@
             const clean = sanitizeSingleSpanishLetter(val);
             pushUndoSnapshot();
             boardState[editingCellIdx] = clean;
+            if (boardState.stacks) delete boardState.stacks[editingCellIdx];
             appliedIndices.delete(editingCellIdx);
             persistCurrentBoardToStorage(false);
             closeCellEditModal();
@@ -1757,18 +1951,41 @@
             drawBoardCanvas();
             if (lettersInput.value.trim()) findAnagrams();
         });
-        clearBoardBtn.addEventListener('click', () => {
+        function resetBoardWorkspace() {
             boardActive = false;
             boardState = [];
             originalOcrState = [];
             appliedIndices.clear();
-            clearGhostSilhouette();
-            if (boardCompareLayout) boardCompareLayout.classList.remove('show-original');
-            if (toggleOrigCompareBtn) { toggleOrigCompareBtn.style.display = 'none'; toggleOrigCompareBtn.textContent = '»'; }
-            renderBoardPreview();
+            currentBoardId = null;
+            previewPlay = null;
+            selectedCellIdx = -1;
+            lastTapIdx = -1;
+            lastBoardPlays = [];
+            allValidAnagrams = new Map();
+            undoStack = [];
+            redoStack = [];
+            updateUndoRedoButtons();
+            ghostMap.clear();
+
+            loadedBoardImg = null;
+            lastOriginalCropUrl = '';
+            boardOrigImg.removeAttribute('src');
+            boardCompareLayout.classList.remove('show-original');
+            toggleOrigCompareBtn.style.display = 'none';
+            toggleOrigCompareBtn.textContent = '»';
+
+            cellAltsBar.classList.remove('visible');
+            cellAltsTitle.textContent = 'Alternativas rápidas';
+            cellAltsList.innerHTML = '<span style="font-size:0.78rem;color:var(--muted);">Toca o pasa el cursor sobre una casilla del tablero.</span>';
+            lettersInput.value = '';
+            lengthSelectorDiv.innerHTML = '';
+            anagramsGrid.innerHTML = '<p class="empty-state">Introduce las letras para empezar a buscar.</p>';
+            wordCountSpan.textContent = '0';
             resultsTitle.textContent = 'Resultados por Longitud';
-            if (lettersInput.value.trim()) findAnagrams();
-        });
+            renderBoardPreview();
+        }
+
+        clearBoardBtn.addEventListener('click', resetBoardWorkspace);
         boardModalCloseBtn.addEventListener('click', closeBoardModal);
         boardModalBackdrop.addEventListener('click', closeBoardModal);
         boardRunOcrBtn.addEventListener('click', runBoardOCR);
@@ -1855,7 +2072,7 @@
         function limpiarEntrada(e) {
             if (e.isComposing) return;
             const value = lettersInput.value.normalize('NFC');
-            const noValido = new RegExp(`[^${LETRAS}]`, 'gi');
+            const noValido = new RegExp(`[^${LETRAS}?]`, 'gi');
             const limpio = value.replace(noValido, '');
             if (limpio === lettersInput.value) return;
             const pos = value.slice(0, lettersInput.selectionStart).replace(noValido, '').length;
@@ -1937,6 +2154,7 @@
         function snapshotBoardState() {
             return {
                 state: boardState.slice(),
+                stacks: { ...boardState.stacks },
                 applied: Array.from(appliedIndices)
             };
         }
@@ -1960,6 +2178,7 @@
                 redoStack.push(snapshotBoardState());
                 const prev = undoStack.pop();
                 boardState = prev.state.slice();
+                boardState.stacks = { ...prev.stacks };
                 appliedIndices = new Set(prev.applied);
                 previewPlay = null;
                 clearGhostSilhouette();
@@ -1976,6 +2195,7 @@
                 undoStack.push(snapshotBoardState());
                 const next = redoStack.pop();
                 boardState = next.state.slice();
+                boardState.stacks = { ...next.stacks };
                 appliedIndices = new Set(next.applied);
                 previewPlay = null;
                 clearGhostSilhouette();
@@ -2009,6 +2229,10 @@
             if (lettersInput.value.trim()) setTimeout(() => findAnagrams(), 20);
         }
         showBoardsCheck.addEventListener('change', applyShowBoardsToggle);
+        window.addEventListener('pageshow', () => {
+            showBoardsCheck.checked = false;
+            applyShowBoardsToggle();
+        });
 
         loadDictionaryFromTmpOrRemote(dictLangSelect.value, false);
     </script>
