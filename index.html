@@ -204,6 +204,7 @@
             .workspace-split.board-on .board-preview-header, .workspace-split.board-on .board-compare-layout, .workspace-split.board-on .board-hint, .workspace-split.board-on .workspace-side-panel { grid-column: 1; grid-row: auto; width: 100%; max-width: 490px; justify-self: center; }
             .workspace-split.board-on .workspace-side-panel { contain: none; }
             .workspace-split.board-on .results-section { flex: none; max-height: 540px; }
+            .workspace-split.board-on .cell-alts-bar { max-height: 320px; }
             .workspace-split.board-on #exportBoardBtn, .workspace-split.board-on #resetOcrBoardBtn, .workspace-split.board-on #clearBoardBtn { margin-left: 4px; }
         }
 	</style>
@@ -320,7 +321,7 @@
             </div>
         </div>
 
-        <span class="app-footer-version">by DXM v0.0.18</span>
+        <span class="app-footer-version">by DXM v0.0.19</span>
     </div>
 
     <!-- Modal Cargar Tablero -->
@@ -1487,7 +1488,7 @@
             showGhostSilhouette(plays[0]);
             cellAltsTitle.textContent = `Alternativas en F${r} C${c} (${plays.length}):`;
             cellAltsList.innerHTML = '';
-            plays.slice(0, 24).forEach((p, i) => {
+            plays.forEach((p, i) => {
                 const chip = document.createElement('button');
                 chip.type = 'button';
                 chip.className = 'cell-alt-chip' + (i === 0 ? ' active' : '');
